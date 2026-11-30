@@ -1,0 +1,126 @@
+"""Memory and execution tracing modules for the Autonomous Research Agent."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+
+@dataclass
+class Note:
+    """Represents a discrete research note extracted by the agent."""
+
+    title: str
+    content: str
+    source: str
+    timestamp: str = field(default_factory=lambda: datetime.now().isoformat())
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert note to dictionary representation."""
+        return asdict(self)
+
+
+class Memory:
+    """Stores structured research notes collected across agent steps."""
+
+    def __init__(self) -> None:
+        self.notes: List[Note] = []
+
+    def add_note(self, title: str, content: str, source: str) -> Note:
+        """Add a new research note to memory."""
+        note = Note(title=title.strip(), content=content.strip(), source=source.strip())
+        self.notes.append(note)
+        return note
+
+    def get_notes(self) -> List[Note]:
+        """Retrieve all saved notes."""
+        return list(self.notes)
+
+    def format_notes_summary(self) -> str:
+        """Format notes into a concise overview suitable for reasoning prompts."""
+        if not self.notes:
+            return "No notes saved yet."
+
+        summaries = []
+        for i, note in enumerate(self.notes, start=1):
+            snippet = note.content[:150].replace("\n", " ")
+            if len(note.content) > 150:
+                snippet += "..."
+            summaries.append(
+                f"[{i}] Title: {note.title}\n    Source: {note.source}\n    Excerpt: {snippet}"
+            )
+        return "\n\n".join(summaries)
+
+    def format_full_notes(self) -> str:
+        """Format all notes in full detail for the report writer."""
+        if not self.notes:
+            return "No research notes were captured."
+
+        formatted = []
+        for i, note in enumerate(self.notes, start=1):
+            formatted.append(
+                f"### Note {i}: {note.title}\n"
+                f"- **Source URL / Citation**: {note.source}\n"
+                f"- **Captured At**: {note.timestamp}\n\n"
+                f"{note.content}\n"
+            )
+        return "\n\n---\n\n".join(formatted)
+
+
+class TraceLogger:
+    """Logs all execution events, thoughts, actions, and observations to trace.jsonl."""
+
+    def __init__(self, run_dir: Path) -> None:
+        self.run_dir = run_dir
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.trace_file = self.run_dir / "trace.jsonl"
+        self._action_history: List[tuple[str, str]] = []
+
+    def log_event(self, event_type: str, data: Dict[str, Any]) -> None:
+        """Append an arbitrary event entry to the JSONL trace log."""
+        entry = {
+            "timestamp": datetime.now().isoformat(),
+            "event": event_type,
+            **data,
+        }
+        with open(self.trace_file, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def log_step(
+        self,
+        step: int,
+        thought: str,
+        tool: str,
+        args: Dict[str, Any],
+        observation: str,
+    ) -> None:
+        """Log a complete agent execution step."""
+        # Record action signature for duplicate detection
+        action_sig = (tool, json.dumps(args, sort_keys=True))
+        self._action_history.append(action_sig)
+
+        self.log_event(
+            "agent_step",
+            {
+                "step": step,
+                "thought": thought,
+                "tool": tool,
+                "args": args,
+                "observation": observation,
+            },
+        )
+
+    def is_duplicate_action(self, tool: str, args: Dict[str, Any]) -> bool:
+        """Guardrail: Detect if an identical tool action was executed consecutively.
+
+        Note: 'finish' is excluded from duplicate suppression to allow re-submission after reflection feedback.
+        """
+        if tool == "finish":
+            return False
+
+        action_sig = (tool, json.dumps(args, sort_keys=True))
+        # Check if identical action appeared in the last 2 actions
+        return action_sig in self._action_history[-2:]

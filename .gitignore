@@ -1,0 +1,19 @@
+# Virtual Environment
+.venv/
+venv/
+ENV/
+
+# Secrets & Environment variables
+.env
+
+# Execution traces & run artifacts
+runs/
+
+# Python cache & temporary files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.DS_Store
