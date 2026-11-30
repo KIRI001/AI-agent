@@ -108,6 +108,9 @@ class ResearchAgent:
         self.plan = sub_questions
         self.logger.log_event("plan_generated", {"goal": goal, "plan": self.plan})
         self._notify("planning_complete", {"plan": self.plan})
+        if self.llm.provider == "gemini":
+            import time
+            time.sleep(12)
         return self.plan
 
     def review_coverage(self, goal: str) -> Dict[str, Any]:
@@ -262,7 +265,8 @@ class ResearchAgent:
                 f"INSTRUCTIONS:\n"
                 f"1. PERCEIVE: Check what questions in your plan still lack verified notes.\n"
                 f"2. REASON: Formulate your next best move in 'thought'. Do not repeat past failed actions.\n"
-                f"3. ACT: Choose ONE tool and provide exact arguments in 'tool' and 'args'.\n"
+                f"3. ACT: Choose ONE tool and provide exact arguments in 'tool' and 'args'. "
+                f"When using web_search, keep queries to 3-5 concise keywords (e.g. 'Chroma Qdrant comparison') rather than conversational sentences.\n"
                 f"4. NOTE EXTRACTION: Whenever you find relevant factual information from web_search or fetch_page, "
                 f"immediately call 'save_note' with a title, factual summary, and source URL before moving on.\n"
                 f"5. FINISH: Only call 'finish' when all plan sub-questions have corresponding saved notes.\n\n"
@@ -308,6 +312,10 @@ class ResearchAgent:
                 )
 
                 # Trigger Reflection (Reviewer)
+                if self.llm.provider == "gemini":
+                    import time
+                    time.sleep(12)
+
                 self._notify("reflection_start", {"attempt": reflection_count + 1})
                 review_result = self.review_coverage(goal)
                 decision = review_result.get("decision", "ACCEPT").upper()
@@ -357,14 +365,20 @@ class ResearchAgent:
                 "step_complete",
                 {"step": step, "thought": thought, "tool": tool_name, "observation": observation},
             )
-            # Polite pause for API quota compliance on free tier
-            if self.llm.provider != "mock":
+            # Ensure Gemini Free Tier quota compliance (5 requests per minute = 1 request per 12 seconds)
+            if self.llm.provider == "gemini":
                 import time
-                time.sleep(3)
+                time.sleep(12)
+            elif self.llm.provider != "mock":
+                import time
+                time.sleep(2)
 
             step += 1
 
         # 3. Report Generation Phase
+        if self.llm.provider == "gemini":
+            import time
+            time.sleep(12)
         report_content = self.write_report(goal)
 
         return {
