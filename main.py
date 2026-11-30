@@ -121,6 +121,12 @@ def parse_arguments() -> argparse.Namespace:
         default=None,
         help="Override LLM model name (defaults to LLM_MODEL in .env).",
     )
+    parser.add_argument(
+        "--vector-memory",
+        action="store_true",
+        default=os.getenv("USE_VECTOR_MEMORY", "false").lower() in ("true", "1", "yes"),
+        help="Enable Chroma vector store for semantic retrieval of relevant notes.",
+    )
     return parser.parse_args()
 
 
@@ -164,6 +170,7 @@ def main() -> None:
         llm=llm,
         run_dir=run_dir,
         max_steps=args.max_steps,
+        use_chroma=args.vector_memory,
         step_callback=format_step_event,
     )
 
@@ -180,6 +187,7 @@ def main() -> None:
     summary_table = Table(title="✨ Mission Complete", show_header=False, border_style="green")
     summary_table.add_row("Total Steps Executed", str(summary["total_steps"]))
     summary_table.add_row("Notes Captured", str(summary["total_notes"]))
+    summary_table.add_row("Vector Store (Chroma)", "Enabled" if args.vector_memory else "Disabled (Linear)")
     summary_table.add_row("Reflection Iterations", str(summary["reflections_triggered"]))
     summary_table.add_row("Trace Log", summary["trace_path"])
     summary_table.add_row("Final Report", summary["report_path"])

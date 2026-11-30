@@ -82,7 +82,7 @@ This project was built for an **AI Agentic Engineer** take-home assessment. Give
 | **Perceive** | At each turn, the agent receives an environmental state snapshot comprising the decomposed plan questions, summary of accumulated research notes, and the last 3 tool actions and observations. | `agent/agent.py` |
 | **Reason** | The LLM analyzes the delta between required plan answers and saved facts. It produces a structured JSON output with a chain-of-thought explanation (`thought`), target tool (`tool`), and arguments (`args`). | `agent/llm.py` |
 | **Act** | Dispatches to safe tools: live DuckDuckGo text searches via `ddgs`, HTML cleaning and truncation via `requests` + `BeautifulSoup`, local file reading, or memory note saves. | `agent/tools.py` |
-| **Remember** | Dual memory system: short-term memory summarizes collected notes during reasoning; long-term memory logs all thoughts, actions, and observations to `runs/<timestamp>/trace.jsonl`. | `agent/memory.py` |
+| **Remember** | Dual memory system: short-term memory summarizes collected notes during reasoning; long-term memory logs all thoughts, actions, and observations to `runs/<timestamp>/trace.jsonl`. Supports an optional **Chroma vector-store memory** (`--vector-memory`) for semantic top-k note retrieval in large research sessions. | `agent/memory.py` |
 | **Reflect** | An independent Reviewer prompt inspects whether the collected notes answer all original sub-questions. If gaps are identified, actionable critique is routed back to the agent loop (up to 2 rejections). | `agent/agent.py` |
 | **Guardrails** | Enforces a maximum step limit, consecutive duplicate-action detection, request timeouts (12s), observation truncation, tool exception catching, and automatic retry on malformed JSON. | `agent/llm.py`, `agent/tools.py` |
 
@@ -199,6 +199,7 @@ All settings can be provided via `.env` or overridden with CLI flags:
 | `OPENAI_API_KEY` | None | API Key from OpenAI (required if provider is `openai`). |
 | `ANTHROPIC_API_KEY` | None | API Key from Anthropic (required if provider is `anthropic`). |
 | `--max-steps` | `15` | Upper bound on perception-reasoning-action loops. |
+| `--vector-memory` / `USE_VECTOR_MEMORY` | `False` | Enable Chroma vector-store for semantic note retrieval (retrieves top-k relevant notes rather than sending all notes). |
 | `--out` | `runs/run_<timestamp>` | Path to save `report.md` and `trace.jsonl`. |
 
 ---

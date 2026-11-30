@@ -8,6 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# Optional Chroma vector store import
+try:
+    import chromadb
+except ImportError:
+    chromadb = None
+
 
 @dataclass
 class Note:
@@ -24,26 +30,127 @@ class Note:
 
 
 class Memory:
-    """Stores structured research notes collected across agent steps."""
+    """Stores structured research notes collected across agent steps,
 
-    def __init__(self) -> None:
+    with optional Chroma vector store for semantic note retrieval.
+    """
+
+    def __init__(
+        self,
+        use_chroma: bool = False,
+        chroma_persist_dir: Optional[Path] = None,
+    ) -> None:
+        """Initialize memory with optional Chroma vector store.
+
+        Args:
+            use_chroma: Whether to index notes in Chroma and retrieve semantically.
+            chroma_persist_dir: Optional directory to persist Chroma database.
+        """
         self.notes: List[Note] = []
+        self.use_chroma = bool(use_chroma and chromadb is not None)
+        self.chroma_persist_dir = chroma_persist_dir
+        self.collection = None
+        self._client = None
+
+        if self.use_chroma:
+            try:
+                if self.chroma_persist_dir:
+                    self.chroma_persist_dir.mkdir(parents=True, exist_ok=True)
+                    self._client = chromadb.PersistentClient(path=str(self.chroma_persist_dir))
+                else:
+                    self._client = chromadb.Client()
+
+                self.collection = self._client.get_or_create_collection(
+                    name="agent_notes",
+                    metadata={"hnsw:space": "cosine"},
+                )
+            except Exception:
+                # If Chroma initialization fails, gracefully fall back to list memory
+                self.use_chroma = False
+                self.collection = None
 
     def add_note(self, title: str, content: str, source: str) -> Note:
-        """Add a new research note to memory."""
+        """Add a new research note to memory and optionally index in Chroma."""
         note = Note(title=title.strip(), content=content.strip(), source=source.strip())
         self.notes.append(note)
+
+        if self.use_chroma and self.collection is not None:
+            try:
+                note_id = f"note_{len(self.notes)}_{abs(hash(note.title))}"
+                doc_text = f"Title: {note.title}\nSource: {note.source}\nContent: {note.content}"
+                self.collection.add(
+                    ids=[note_id],
+                    documents=[doc_text],
+                    metadatas=[
+                        {
+                            "title": note.title,
+                            "source": note.source,
+                            "timestamp": note.timestamp,
+                        }
+                    ],
+                )
+            except Exception:
+                pass
+
         return note
 
     def get_notes(self) -> List[Note]:
         """Retrieve all saved notes."""
         return list(self.notes)
 
-    def format_notes_summary(self) -> str:
-        """Format notes into a concise overview suitable for reasoning prompts."""
+    def retrieve_relevant_notes(self, query: str, k: int = 3) -> List[Note]:
+        """Retrieve the top-k most semantically relevant notes for a given query."""
+        if not self.notes:
+            return []
+
+        if self.use_chroma and self.collection is not None:
+            try:
+                n_results = min(k, len(self.notes))
+                res = self.collection.query(
+                    query_texts=[query],
+                    n_results=n_results,
+                )
+                retrieved: List[Note] = []
+                if res and res.get("metadatas") and res["metadatas"]:
+                    for meta in res["metadatas"][0]:
+                        title = meta.get("title")
+                        for n in self.notes:
+                            if n.title == title and n not in retrieved:
+                                retrieved.append(n)
+                                break
+                if retrieved:
+                    return retrieved
+            except Exception:
+                pass
+
+        # Fallback: return the most recent k notes
+        return self.notes[-k:]
+
+    def format_notes_summary(self, query: Optional[str] = None, k: int = 3) -> str:
+        """Format notes into a concise overview suitable for reasoning prompts.
+
+        If Chroma vector store is active and a query is provided, semantically retrieves
+        the top-k relevant notes rather than sending all notes in the prompt.
+        """
         if not self.notes:
             return "No notes saved yet."
 
+        # If Chroma is active and query provided, perform semantic retrieval
+        if self.use_chroma and query and len(self.notes) > 1:
+            relevant = self.retrieve_relevant_notes(query, k=k)
+            if relevant:
+                summaries = []
+                for i, note in enumerate(relevant, start=1):
+                    snippet = note.content[:160].replace("\n", " ")
+                    if len(note.content) > 160:
+                        snippet += "..."
+                    summaries.append(
+                        f"[{i}] Title: {note.title}\n    Source: {note.source}\n    Excerpt: {snippet}"
+                    )
+                header = f"[Chroma Vector Store: Retrieved {len(relevant)} most relevant notes out of {len(self.notes)} total]:\n"
+                return header + "\n\n".join(summaries)
+
+        # Standard overview of all notes
         summaries = []
         for i, note in enumerate(self.notes, start=1):
             snippet = note.content[:150].replace("\n", " ")
@@ -98,7 +205,6 @@ class TraceLogger:
         observation: str,
     ) -> None:
         """Log a complete agent execution step."""
-        # Record action signature for duplicate detection
         action_sig = (tool, json.dumps(args, sort_keys=True))
         self._action_history.append(action_sig)
 
@@ -122,5 +228,4 @@ class TraceLogger:
             return False
 
         action_sig = (tool, json.dumps(args, sort_keys=True))
-        # Check if identical action appeared in the last 2 actions
         return action_sig in self._action_history[-2:]

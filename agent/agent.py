@@ -24,6 +24,7 @@ class ResearchAgent:
         run_dir: Optional[Path] = None,
         max_steps: int = 15,
         max_reflections: int = 2,
+        use_chroma: bool = False,
         step_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
     ) -> None:
         """Initialize the research agent.
@@ -33,11 +34,13 @@ class ResearchAgent:
             run_dir: Output directory for run traces and reports.
             max_steps: Maximum autonomous tool steps before concluding.
             max_reflections: Maximum review rejections allowed before forcing report.
+            use_chroma: Whether to use Chroma vector-store for semantic note retrieval.
             step_callback: Optional callback for UI/CLI event streaming.
         """
         self.llm = llm
         self.max_steps = max_steps
         self.max_reflections = max_reflections
+        self.use_chroma = use_chroma
         self.step_callback = step_callback
 
         # Set up run directory
@@ -48,7 +51,8 @@ class ResearchAgent:
             self.run_dir = Path(run_dir)
 
         self.run_dir.mkdir(parents=True, exist_ok=True)
-        self.memory = Memory()
+        chroma_dir = (self.run_dir / "chroma_db") if self.use_chroma else None
+        self.memory = Memory(use_chroma=self.use_chroma, chroma_persist_dir=chroma_dir)
         self.logger = TraceLogger(self.run_dir)
         self.plan: List[str] = []
 
@@ -214,7 +218,11 @@ class ResearchAgent:
         tools_doc = json.dumps(TOOL_DEFINITIONS, indent=2)
 
         while step <= self.max_steps:
-            notes_summary = self.memory.format_notes_summary()
+            # Contextual query for semantic vector-store retrieval
+            context_query = goal
+            if recent_history:
+                context_query += f" {recent_history[-1].get('thought', '')}"
+            notes_summary = self.memory.format_notes_summary(query=context_query, k=3)
 
             history_str = ""
             if recent_history:
