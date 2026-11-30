@@ -187,6 +187,16 @@ python main.py --provider mock --out runs/test_run
 
 ---
 
+### Running Unit & Integration Tests
+
+The test suite validates JSON extraction, duplicate action suppression, error containment, and the end-to-end agent loop using a deterministic fake LLM with zero API calls:
+
+```bash
+pytest -v
+```
+
+---
+
 ## ⚙️ Configuration Reference
 
 All settings can be provided via `.env` or overridden with CLI flags:
