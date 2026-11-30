@@ -78,7 +78,7 @@ class LLMClient:
         self.api_key = api_key
 
         if self.provider == "gemini":
-            self.model = model or os.getenv("LLM_MODEL", "gemini-2.5-flash")
+            self.model = model or os.getenv("LLM_MODEL", "gemini-3.5-flash")
             self.api_key = self.api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
             if not self.api_key:
                 raise ValueError(
@@ -123,7 +123,7 @@ class LLMClient:
             )
 
     def generate_text(self, prompt: str, system_prompt: Optional[str] = None) -> str:
-        """Generate text from the selected LLM provider.
+        """Generate text from the selected LLM provider with automatic rate limit backoff.
 
         Args:
             prompt: The user prompt.
@@ -132,45 +132,68 @@ class LLMClient:
         Returns:
             Raw response text from the model.
         """
-        if self.provider == "gemini":
-            from google.genai import types
+        import time
 
-            config = None
-            if system_prompt:
-                config = types.GenerateContentConfig(system_instruction=system_prompt)
+        max_api_retries = 5
+        base_delay = 5
 
-            response = self._client.models.generate_content(
-                model=self.model,
-                contents=prompt,
-                config=config,
-            )
-            return response.text or ""
+        for attempt in range(1, max_api_retries + 1):
+            try:
+                if self.provider == "gemini":
+                    from google.genai import types
 
-        elif self.provider == "openai":
-            messages = []
-            if system_prompt:
-                messages.append({"role": "system", "content": system_prompt})
-            messages.append({"role": "user", "content": prompt})
+                    config = None
+                    if system_prompt:
+                        config = types.GenerateContentConfig(system_instruction=system_prompt)
 
-            response = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-            )
-            return response.choices[0].message.content or ""
+                    response = self._client.models.generate_content(
+                        model=self.model,
+                        contents=prompt,
+                        config=config,
+                    )
+                    return response.text or ""
 
-        elif self.provider == "anthropic":
-            response = self._client.messages.create(
-                model=self.model,
-                max_tokens=4096,
-                system=system_prompt or "",
-                messages=[{"role": "user", "content": prompt}],
-            )
-            return response.content[0].text or ""
+                elif self.provider == "openai":
+                    messages = []
+                    if system_prompt:
+                        messages.append({"role": "system", "content": system_prompt})
+                    messages.append({"role": "user", "content": prompt})
 
-        elif self.provider == "mock":
-            return self._mock_generate(prompt)
+                    response = self._client.chat.completions.create(
+                        model=self.model,
+                        messages=messages,
+                    )
+                    return response.choices[0].message.content or ""
 
-        raise RuntimeError(f"Unknown provider: {self.provider}")
+                elif self.provider == "anthropic":
+                    response = self._client.messages.create(
+                        model=self.model,
+                        max_tokens=4096,
+                        system=system_prompt or "",
+                        messages=[{"role": "user", "content": prompt}],
+                    )
+                    return response.content[0].text or ""
+
+                elif self.provider == "mock":
+                    return self._mock_generate(prompt)
+
+                raise RuntimeError(f"Unknown provider: {self.provider}")
+
+            except Exception as e:
+                err_str = str(e)
+                # Check for 429 / RESOURCE_EXHAUSTED
+                if ("429" in err_str or "RESOURCE_EXHAUSTED" in err_str) and attempt < max_api_retries:
+                    # Parse suggested delay if available, otherwise exponential backoff
+                    wait_time = base_delay * (2 ** (attempt - 1)) + 5
+                    if "retry in" in err_str:
+                        match = re.search(r"retry in ([\d\.]+)s", err_str)
+                        if match:
+                            wait_time = float(match.group(1)) + 2.0
+
+                    print(f"\n[Rate Limit 429]: Pausing {wait_time:.1f}s for Gemini API quota refresh (attempt {attempt}/{max_api_retries})...")
+                    time.sleep(wait_time)
+                    continue
+                raise
 
     def _mock_generate(self, prompt: str) -> str:
         """Simulate dynamic responses for testing and verification without external API keys."""

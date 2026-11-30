@@ -357,6 +357,11 @@ class ResearchAgent:
                 "step_complete",
                 {"step": step, "thought": thought, "tool": tool_name, "observation": observation},
             )
+            # Polite pause for API quota compliance on free tier
+            if self.llm.provider != "mock":
+                import time
+                time.sleep(3)
+
             step += 1
 
         # 3. Report Generation Phase
