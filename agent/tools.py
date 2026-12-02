@@ -10,14 +10,21 @@ from bs4 import BeautifulSoup
 
 from agent.memory import Memory
 
-# Safe DuckDuckGo search import preferring the modern ddgs package
+# Safe DuckDuckGo search imports preferring the modern ddgs package
 try:
-    from ddgs import DDGS
+    from ddgs import DDGS as ModernDDGS
 except ImportError:
-    try:
-        from duckduckgo_search import DDGS  # type: ignore
-    except ImportError:
-        DDGS = None  # type: ignore
+    ModernDDGS = None  # type: ignore
+
+try:
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        from duckduckgo_search import DDGS as LegacyDDGS  # type: ignore
+except ImportError:
+    LegacyDDGS = None  # type: ignore
+
+DDGS = ModernDDGS or LegacyDDGS
 
 
 DEFAULT_USER_AGENT = (
@@ -27,13 +34,34 @@ DEFAULT_USER_AGENT = (
 
 
 def _raw_search(query: str, max_results: int) -> List[Dict[str, Any]]:
-    """Helper to perform search with DDGS across ddgs or duckduckgo_search."""
-    if DDGS is None:
-        return []
-    with DDGS() as ddgs:
-        # DDGS.text can return list or generator depending on package version
-        res = ddgs.text(query, max_results=max_results)
-        return list(res) if res else []
+    """Helper to perform search with DDGS across ddgs (auto/bing) or duckduckgo_search."""
+    if ModernDDGS is not None:
+        for backend in ("auto", "bing"):
+            try:
+                with ModernDDGS() as ddgs:
+                    res = ddgs.text(query, max_results=max_results, backend=backend)
+                    items = list(res) if res else []
+                    # Filter out sponsored ad redirects if organic results are present
+                    organic = [r for r in items if "bing.com/aclick" not in (r.get("href") or r.get("url", ""))]
+                    if organic:
+                        return organic
+                    if items and backend == "bing":
+                        return items
+            except Exception:
+                continue
+
+    if LegacyDDGS is not None:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                with LegacyDDGS() as ddgs:
+                    res = ddgs.text(query, max_results=max_results)
+                    if res:
+                        return list(res)
+        except Exception:
+            pass
+
+    return []
 
 
 def web_search(query: str, max_results: int = 5) -> str:

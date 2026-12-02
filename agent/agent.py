@@ -87,25 +87,12 @@ class ResearchAgent:
             f"}}"
         )
 
-        try:
-            res = self.llm.generate_json(prompt)
-            sub_questions = res.get("sub_questions", [])
-            if not isinstance(sub_questions, list) or len(sub_questions) < 2:
-                # Fallback if structure was incomplete
-                sub_questions = [
-                    f"What are the core capabilities and architecture of technologies related to: {goal}?",
-                    f"What are the key trade-offs, pricing, and operational overhead for small teams?",
-                    f"What are benchmark results and real-world performance differences?",
-                    f"What is the final synthesis and recommendation for: {goal}?",
-                ]
-        except Exception as e:
-            sub_questions = [
-                f"What are the key requirements and options for: {goal}?",
-                f"What are the technical and cost differences between the options?",
-                f"What are the best practices and recommendations?",
-            ]
+        res = self.llm.generate_json(prompt)
+        sub_questions = res.get("sub_questions", [])
+        if not isinstance(sub_questions, list) or not sub_questions:
+            raise ValueError(f"Planner LLM did not return a valid 'sub_questions' list: {res}")
 
-        self.plan = sub_questions
+        self.plan = [str(q).strip() for q in sub_questions if str(q).strip()]
         self.logger.log_event("plan_generated", {"goal": goal, "plan": self.plan})
         self._notify("planning_complete", {"plan": self.plan})
         if self.llm.provider == "gemini":
@@ -230,12 +217,19 @@ class ResearchAgent:
             history_str = ""
             if recent_history:
                 formatted_history = []
-                for h in recent_history[-3:]:
+                recent_slice = recent_history[-3:]
+                for idx, h in enumerate(recent_slice):
+                    # Give the latest observation full context (up to 3000 chars) so the agent
+                    # can extract facts and URLs for save_note; truncate older turns more tightly.
+                    limit = 3000 if idx == len(recent_slice) - 1 else 800
+                    obs_text = h["observation"]
+                    if len(obs_text) > limit:
+                        obs_text = obs_text[:limit] + "... [truncated]"
                     formatted_history.append(
                         f"Step {h['step']}:\n"
                         f"  Thought: {h['thought']}\n"
                         f"  Tool: {h['tool']}({h['args']})\n"
-                        f"  Observation: {h['observation'][:300]}..."
+                        f"  Observation: {obs_text}"
                     )
                 history_str = "\n\n".join(formatted_history)
             else:
@@ -252,7 +246,8 @@ class ResearchAgent:
 
             prompt = (
                 f"You are an Autonomous AI Research Agent acting independently to fulfill the following goal.\n\n"
-                f"GOAL: {goal}\n\n"
+                f"GOAL: {goal}\n"
+                f"PROGRESS: Step {step} of {self.max_steps}\n\n"
                 f"RESEARCH PLAN:\n"
                 + "\n".join(f"- {q}" for q in self.plan)
                 + f"\n\nCURRENT SAVED NOTES (Count: {len(self.memory.get_notes())}):\n"
@@ -263,13 +258,14 @@ class ResearchAgent:
                 f"AVAILABLE TOOLS:\n"
                 f"{tools_doc}\n\n"
                 f"INSTRUCTIONS:\n"
-                f"1. PERCEIVE: Check what questions in your plan still lack verified notes.\n"
-                f"2. REASON: Formulate your next best move in 'thought'. Do not repeat past failed actions.\n"
+                f"1. PERCEIVE: Check what questions in your plan still lack verified notes, and watch your remaining step budget.\n"
+                f"2. REASON: Formulate your next best move in 'thought'. Do not repeat past failed or identical actions.\n"
                 f"3. ACT: Choose ONE tool and provide exact arguments in 'tool' and 'args'. "
-                f"When using web_search, keep queries to 3-5 concise keywords (e.g. 'Chroma Qdrant comparison') rather than conversational sentences.\n"
-                f"4. NOTE EXTRACTION: Whenever you find relevant factual information from web_search or fetch_page, "
-                f"immediately call 'save_note' with a title, factual summary, and source URL before moving on.\n"
-                f"5. FINISH: Only call 'finish' when all plan sub-questions have corresponding saved notes.\n\n"
+                f"When using web_search, keep queries to 3-5 concise keywords (e.g. 'Chroma Qdrant comparison'). "
+                f"Once web_search returns relevant URLs, call 'fetch_page' on a promising URL instead of doing repeated searches.\n"
+                f"4. NOTE EXTRACTION: Immediately after 'fetch_page' (or 'web_search' if it provides concrete facts), "
+                f"call 'save_note' with a title, detailed factual summary, and source URL before moving to the next sub-question.\n"
+                f"5. FINISH: Once all plan sub-questions have saved notes (or before your step budget runs out once you have solid notes), call 'finish'.\n\n"
                 f"Output strictly a JSON object with this schema:\n"
                 f"{{\n"
                 f'  "thought": "Your reasoning about what is known and what needs to be researched next",\n'

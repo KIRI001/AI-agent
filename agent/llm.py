@@ -78,7 +78,7 @@ class LLMClient:
         self.api_key = api_key
 
         if self.provider == "gemini":
-            self.model = model or os.getenv("LLM_MODEL", "gemini-3.5-flash")
+            self.model = model or os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
             self.api_key = self.api_key or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
             if not self.api_key:
                 raise ValueError(
@@ -86,7 +86,10 @@ class LLMClient:
                 )
             try:
                 from google import genai
-                self._client = genai.Client(api_key=self.api_key)
+                self._client = genai.Client(
+                    api_key=self.api_key,
+                    http_options={"timeout": 45000},
+                )
             except ImportError:
                 raise ImportError("google-genai package is required for Gemini. Run: pip install google-genai")
 
@@ -181,16 +184,19 @@ class LLMClient:
 
             except Exception as e:
                 err_str = str(e)
-                # Check for 429 / RESOURCE_EXHAUSTED
-                if ("429" in err_str or "RESOURCE_EXHAUSTED" in err_str) and attempt < max_api_retries:
-                    # Parse suggested delay if available, otherwise exponential backoff
+                is_rate_limit = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                is_transient_server = any(
+                    code in err_str for code in ("503", "UNAVAILABLE", "502", "504", "500", "INTERNAL")
+                )
+                if (is_rate_limit or is_transient_server) and attempt < max_api_retries:
                     wait_time = base_delay * (2 ** (attempt - 1)) + 5
                     if "retry in" in err_str:
                         match = re.search(r"retry in ([\d\.]+)s", err_str)
                         if match:
                             wait_time = float(match.group(1)) + 2.0
 
-                    print(f"\n[Rate Limit 429]: Pausing {wait_time:.1f}s for Gemini API quota refresh (attempt {attempt}/{max_api_retries})...")
+                    label = "Rate Limit 429" if is_rate_limit else "Transient Server Error"
+                    print(f"\n[{label}]: Pausing {wait_time:.1f}s before retry (attempt {attempt}/{max_api_retries})...")
                     time.sleep(wait_time)
                     continue
                 raise
