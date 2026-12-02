@@ -6,8 +6,10 @@ ENV/
 # Secrets & Environment variables
 .env
 
-# Execution traces & run artifacts
+# Execution traces, logs & vector store persistence
 runs/
+chroma_db/
+*.log
 
 # Python cache & temporary files
 __pycache__/
@@ -16,4 +18,7 @@ __pycache__/
 *.so
 .pytest_cache/
 .mypy_cache/
+
+# OS junk
 .DS_Store
+Thumbs.db

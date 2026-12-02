@@ -17,61 +17,7 @@ This project was built for an **AI Agentic Engineer** take-home assessment. Give
 
 ## 🏛 Architecture Diagram
 
-```
-                             +-----------------------------------+
-                             |          USER RESEARCH GOAL       |
-                             +-----------------+-----------------+
-                                               |
-                                               v
-                             +-----------------------------------+
-                             |         1. PLANNER (LLM)          |
-                             |  Decomposes goal into 3-6         |
-                             |  targeted sub-questions           |
-                             +-----------------+-----------------+
-                                               |
-                                               v
-+======================================= 2. AGENT LOOP ========================================+
-|                                                                                              |
-|   +--------------------+       +--------------------+       +----------------------------+   |
-|   |    PERCEIVE        | ----> |     REASON         | ----> |           ACT              |   |
-|   | Current Notes,     |       | LLM generates JSON |       | Execute Tool:              |   |
-|   | Plan Questions,    |       | {thought, tool,    |       | - web_search (ddgs)        |   |
-|   | Recent History,    |       |  args}             |       | - fetch_page (HTML reader) |   |
-|   | Critic Feedback    |       |                    |       | - read_file (sandboxed)    |   |
-|   +--------------------+       +--------------------+       | - save_note (persistent)   |   |
-|             ^                                               | - finish                   |   |
-|             |                                               +--------------+-------------+   |
-|             |                                                              |                 |
-|             +----------------- Observation & Error Handling <---------------+                 |
-|                                                                                              |
-+==============================================+===============================================+
-                                               |
-                                (Agent calls 'finish')
-                                               |
-                                               v
-                             +-----------------------------------+
-                             |     3. REFLECTION REVIEWER        |
-                             |  Evaluates notes vs plan coverage |
-                             +-----------------+-----------------+
-                                               |
-                    +--------------------------+--------------------------+
-                    |                                                     |
-       [Gaps Exist (Max 2)]                                         [Plan Covered]
-                    |                                                     |
-                    v                                                     v
-         Critique feedback loop                             +---------------------------+
-         back into Agent Loop                               |   4. REPORT WRITER (LLM)  |
-                                                            | Synthesizes report.md     |
-                                                            | using ONLY saved notes    |
-                                                            +-------------+-------------+
-                                                                          |
-                                                                          v
-                                                            +---------------------------+
-                                                            |  runs/<timestamp>/        |
-                                                            |  - report.md              |
-                                                            |  - trace.jsonl            |
-                                                            +---------------------------+
-```
+![Architecture](docs/architecture_diagram_clear.png)
 
 ---
 
@@ -79,12 +25,14 @@ This project was built for an **AI Agentic Engineer** take-home assessment. Give
 
 | Requirement | Implementation Detail | Source File |
 | :--- | :--- | :--- |
-| **Perceive** | At each turn, the agent receives an environmental state snapshot comprising the decomposed plan questions, summary of accumulated research notes, and the last 3 tool actions and observations. | `agent/agent.py` |
+| **Perceive** | At each turn, the agent receives an environmental state snapshot comprising the decomposed plan questions, summary of accumulated research notes (or Chroma top-k semantic matches), and the last 3 tool actions and observations. | `agent/agent.py` |
 | **Reason** | The LLM analyzes the delta between required plan answers and saved facts. It produces a structured JSON output with a chain-of-thought explanation (`thought`), target tool (`tool`), and arguments (`args`). | `agent/llm.py` |
-| **Act** | Dispatches to safe tools: live DuckDuckGo text searches via `ddgs`, HTML cleaning and truncation via `requests` + `BeautifulSoup`, local file reading, or memory note saves. | `agent/tools.py` |
-| **Remember** | Dual memory system: short-term memory summarizes collected notes during reasoning; long-term memory logs all thoughts, actions, and observations to `runs/<timestamp>/trace.jsonl`. Supports an optional **Chroma vector-store memory** (`--vector-memory`) for semantic top-k note retrieval in large research sessions. | `agent/memory.py` |
-| **Reflect** | An independent Reviewer prompt inspects whether the collected notes answer all original sub-questions. If gaps are identified, actionable critique is routed back to the agent loop (up to 2 rejections). | `agent/agent.py` |
-| **Guardrails** | Enforces a maximum step limit, consecutive duplicate-action detection, request timeouts (12s), observation truncation, tool exception catching, and automatic retry on malformed JSON. | `agent/llm.py`, `agent/tools.py` |
+| **Act** | Dispatches to safe tools: live DuckDuckGo web searches via `ddgs`, HTML cleaning and truncation via `requests` + `BeautifulSoup`, local file reading, memory note saves, and completion signaling. | `agent/tools.py` |
+| **Minimal Supervision** | Runs autonomously from a single goal string through planning, iterative search/extraction, self-critique, and report generation with no human prompts required mid-run. | `agent/agent.py`, `main.py` |
+| **No Hardcoded Logic** | All sub-question planning, search queries, tool choices, note extraction, coverage approval, and stopping decisions are generated dynamically by the LLM (`finish()` + Reviewer LLM gate). | `agent/agent.py` |
+| **Remember** | Dual memory system: short-term memory summarizes collected notes during reasoning; long-term memory logs all thoughts, actions, and observations to `runs/<timestamp>/trace.jsonl`. Supports an optional **Chroma vector-store memory** (`--vector-memory`) for semantic top-k note retrieval. | `agent/memory.py` |
+| **Reflect** | An independent Reviewer LLM call inspects whether the collected notes answer all original sub-questions. If gaps are identified, actionable critique is routed back to the agent loop (up to 2 rejections). | `agent/agent.py` |
+| **Guardrails** | Enforces a maximum step limit (`--max-steps`), consecutive duplicate-action detection, 12s HTTP request timeouts, observation truncation, tool exception catching, 429/503 exponential backoff, and automatic retry on malformed JSON. | `agent/llm.py`, `agent/tools.py` |
 
 ---
 
@@ -95,15 +43,20 @@ This project was built for an **AI Agentic Engineer** take-home assessment. Give
 │   ├── __init__.py      # Package metadata
 │   ├── llm.py           # Multi-provider LLM abstraction (Gemini, OpenAI, Anthropic, Mock)
 │   ├── tools.py         # Tool registry (web_search, fetch_page, read_file, save_note, finish)
-│   ├── memory.py        # Structured note store and JSONL trace logger
+│   ├── memory.py        # Structured note store, optional Chroma vector memory, JSONL trace logger
 │   └── agent.py         # Autonomous orchestrator (Planner, Reason-Act Loop, Reviewer, Synthesizer)
+├── docs/
+│   └── architecture_diagram_clear.png  # System architecture diagram
 ├── examples/            # Verified end-to-end mission output
 │   ├── report.md        # Real synthesized comparative report
 │   └── trace.jsonl      # Step-by-step execution log
+├── tests/
+│   └── test_agent.py    # Offline unit & integration tests (JSON, duplicate guardrail, tool errors)
 ├── main.py              # Rich CLI interface with argument parsing and terminal dashboards
+├── pytest.ini           # Pytest discovery configuration
 ├── requirements.txt     # Python project dependencies
 ├── .env.example         # Template for API keys and model configurations
-├── .gitignore           # Ignores .venv, .env, and generated runs/
+├── .gitignore           # Ignores .venv, .env, runs/, chroma_db/, logs, and OS junk
 └── README.md            # Comprehensive project documentation
 ```
 
@@ -142,17 +95,20 @@ pip install -r requirements.txt
 
 ### 3. Configure API Credentials
 
-Copy the `.env.example` file to `.env`:
+Copy `.env.example` to `.env`:
 
 ```bash
+# macOS / Linux / Git Bash:
 cp .env.example .env
+# Windows (PowerShell):
+Copy-Item .env.example .env
 ```
 
-Open `.env` and configure your API key:
+Get a free Gemini API key from **Google AI Studio** (`https://aistudio.google.com/app/apikey`), then open `.env` and add your key to `GEMINI_API_KEY`:
 ```env
 LLM_PROVIDER=gemini
-LLM_MODEL=gemini-2.5-flash
-GEMINI_API_KEY=AIzaSy...your_gemini_api_key_here
+LLM_MODEL=gemini-3.5-flash-lite
+GEMINI_API_KEY=your_gemini_api_key_here
 ```
 
 *(Optional: Set `LLM_PROVIDER=openai` with `OPENAI_API_KEY` or `LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`.)*
@@ -179,10 +135,16 @@ Configure maximum autonomous steps and specify an explicit output folder:
 python main.py "Evaluate Redis vs Memcached for high-throughput session caches" --max-steps 12 --out runs/session_cache_analysis
 ```
 
+### Enable Optional Chroma Vector-Store Memory
+Retrieve only the top-k semantically relevant notes per turn instead of passing every note in the prompt:
+```bash
+python main.py "Compare Chroma, Qdrant and Pinecone for a small startup" --vector-memory --max-steps 10
+```
+
 ### Test Mode (Offline / Verification)
 Validate all agent loop mechanics, tool calls, and reflection logic without consuming external API credits:
 ```bash
-python main.py --provider mock --out runs/test_run
+python main.py --provider mock --max-steps 3 --out runs/test_run
 ```
 
 ---
@@ -204,7 +166,7 @@ All settings can be provided via `.env` or overridden with CLI flags:
 | Variable / Flag | Default Value | Description |
 | :--- | :--- | :--- |
 | `LLM_PROVIDER` / `--provider` | `gemini` | LLM provider: `gemini`, `openai`, `anthropic`, or `mock`. |
-| `LLM_MODEL` / `--model` | `gemini-2.5-flash` | Model identifier (e.g., `gemini-2.5-flash`, `gpt-4o-mini`, `claude-3-5-sonnet-20241022`). |
+| `LLM_MODEL` / `--model` | `gemini-3.5-flash-lite` | Model identifier (e.g., `gemini-3.5-flash-lite`, `gemini-3.5-flash`, `gpt-4o-mini`, `claude-3-5-sonnet-20241022`). |
 | `GEMINI_API_KEY` | None | API Key from Google AI Studio (required if provider is `gemini`). |
 | `OPENAI_API_KEY` | None | API Key from OpenAI (required if provider is `openai`). |
 | `ANTHROPIC_API_KEY` | None | API Key from Anthropic (required if provider is `anthropic`). |
@@ -237,6 +199,14 @@ See the [examples/](examples/) directory for a full end-to-end sample run:
 3. **Structured JSON Validation & Auto-Recovery**: If an LLM returns malformed JSON or markdown-fenced text, the client extracts the JSON substring or re-prompts the model with specific parse diagnostics up to 3 times.
 4. **Context Window Protection**: Web scraping responses are stripped of HTML boilerplate (`<nav>`, `<script>`, `<style>`) and truncated to a configurable character ceiling.
 5. **Sandboxed File Access**: The `read_file` tool verifies paths against the workspace boundary to prevent directory traversal.
+
+---
+
+## 🛠 Troubleshooting
+
+- **`429 RESOURCE_EXHAUSTED` / Rate Limits**: Gemini Free Tier accounts enforce strict requests-per-minute (RPM) limits. The agent automatically sleeps 12 seconds between Gemini turns and applies exponential backoff (up to 5 retries) when a `429` occurs. If you still hit daily quota limits, wait a minute, switch to `gemini-3.5-flash-lite`, or test offline with `--provider mock`.
+- **`503 UNAVAILABLE` (High Demand)**: Google's preview/flagship models occasionally return `503` during traffic spikes. `LLMClient` automatically retries `500`/`502`/`503`/`504` responses with exponential backoff. Setting `LLM_MODEL=gemini-3.5-flash-lite` in `.env` provides the highest free-tier availability.
+- **`GEMINI_API_KEY is not set`**: Ensure you copied `.env.example` to `.env` (without `.example`) and replaced `your_gemini_api_key_here` with your key from Google AI Studio.
 
 ---
 
